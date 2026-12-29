@@ -9,7 +9,7 @@ plage où aller se baigner, grâce à une carte et des indicateurs (LEDs, aiguil
 +-------------------+   Wi-Fi / HTTP (réseau local)   +---------------------------+
 | Raspberry Pico W  | <------------------------------ | Serveur BonBain (Python)  |
 | - LED score       |    GET /bonbain (JSON compact)    |  - base des plages        |
-| - LED vent        |    GET /bonbain/plages            |  - collecte météo (API)   |
+| - LED vent        |    GET /bonbain/plages            |  - collecte Copernicus    |
 | - aiguille vent   |    GET /bonbain/carte (PNG)       |  - algorithme OPSYS       |
 +-------------------+                                  |  - analyse / classement   |
                                                        |  - affichage carte        |
@@ -17,45 +17,60 @@ plage où aller se baigner, grâce à une carte et des indicateurs (LEDs, aiguil
 ```
 
 - **Base de données des plages** (`bonbain/base_plages.py`) : nom, mer,
-  longitude/latitude, orientation par rapport à la mer (en degrés), hauteurs
-  d'eau selon coefficient de marée, type de plage selon coefficient,
-  fréquentation selon période, description. Exemple de Tourony (Manche,
-  48.829571, -3.498734, orientation (340, 30)).
-- **Collecte** (`bonbain/collecte.py`) :
-  - API **OpenWeatherMap** (météo : vent, température, nuages, lever/coucher
-    du soleil) — nécessite une clé API ;
-  - API **Copernicus Marine** (température de surface de la mer) ;
-  - en mode dégradé (pas de clé / pas de réseau), conditions simulées pour
-    que l'objet reste fonctionnel.
+  longitude/latitude, orientation par rapport à la mer, hauteurs d'eau selon
+  coefficient de marée, type de plage, fréquentation et description.
+- **Collecte** (`bonbain/collecte.py`) : une extraction groupée par évaluation
+  avec la Copernicus Marine Toolbox, puis échantillonnage de la cellule marine
+  valide la plus proche de chaque plage :
+  - `cmems_mod_ibi_phy_anfc_0.027deg-2D_PT1H-m` : température de l'eau,
+    courants et niveau de mer ;
+  - `cmems_mod_ibi_wav_anfc_0.027deg_PT1H-i` : hauteur, direction et période
+    des vagues ;
+  - `cmems_obs-wind_glo_phy_nrt_l4_0.125deg_PT1H` : composantes est et nord
+    du vent, converties en vitesse et direction météorologique.
+- **Période** : sans date explicite, le dernier horodatage commun aux trois
+  datasets est utilisé. Une période hors limites est refusée avant téléchargement.
+- **Mode dégradé** : si les données nécessaires sont indisponibles, des
+  conditions simulées permettent au serveur de répondre au Pico W.
 - **Algorithme OPSYS** (`bonbain/opsys.py`) : horaire des marées, coefficient
   (20 à 120) et hauteur d'eau à partir d'un modèle harmonique simplifié calé
   sur le port de référence de Brest.
-- **Analyse** (`bonbain/analyse.py`) : note de 0 à 100 par plage selon les
-  critères (hauteur d'eau, force du vent, orientation du vent, type de plage,
-  température, ensoleillement, fréquentation), puis classement des plages.
-- **Affichage** (`bonbain/affichage.py`) : carte des plages avec :
-  - LED score global : vert = bon, orange = correct, rouge = mauvais ;
-  - LED vent : bleu = calme, violet = fort ;
-  - aiguille de direction du vent de 0 à 360°.
-- **Serveur** (`bonbain/serveur.py`) : serveur HTTP pour le Raspberry Pico W,
-  à utiliser **sur le réseau local uniquement** (jamais exposé sur Internet).
+- **Analyse** (`bonbain/analyse.py`) : hauteur d'eau (28 %), force du vent
+  (22 %), orientation du vent (17 %), type de plage (11 %), température de
+  l'eau (17 %) et fréquentation (5 %). Les poids sont recalculés si un critère
+  est absent. Les vagues et courants sont exposés sans être notés.
+- **Affichage** (`bonbain/affichage.py`) : LED score global, LED vent et
+  aiguille de direction du vent.
+- **Serveur** (`bonbain/serveur.py`) : serveur HTTP à utiliser **sur le réseau
+  local uniquement**, jamais exposé sur Internet.
 - **Client Pico W** (`pico_w/pico_bonbain.py`) : client MicroPython qui
   interroge le serveur et pilote LEDs et servo.
 
 ## Installation
 
+Python 3.10 ou plus récent est requis par la Copernicus Marine Toolbox.
+
 ```bash
-pip install matplotlib
+python -m pip install matplotlib copernicusmarine
+copernicusmarine login
 ```
 
-Aucune autre dépendance (tout le reste utilise la bibliothèque standard).
+Le compte Copernicus Marine est gratuit. Les identifiants sont lus par la
+Toolbox depuis sa configuration locale ou ses variables d'environnement ; ils
+ne doivent pas être écrits dans le code.
 
 ## Utilisation
 
-Analyse ponctuelle + génération de la carte (mode dégradé si pas de clé API) :
+Analyse ponctuelle avec le dernier horodatage commun, puis génération de la carte :
 
 ```bash
 python -m bonbain
+```
+
+Pour choisir un horodatage UTC explicite :
+
+```bash
+python -m bonbain --instant "2026-12-27T12:00:00Z" --sans-carte
 ```
 
 Démarrer le serveur pour le Pico W (réseau local) :
@@ -64,10 +79,11 @@ Démarrer le serveur pour le Pico W (réseau local) :
 python -m bonbain --serveur --port 8266
 ```
 
-Clé OpenWeatherMap (facultative, sinon mode dégradé simulé) :
+Prototype de lecture texte des trois datasets sur la zone de Ploumanac'h :
 
 ```bash
-export BONBAIN_OPENWEATHERMAP_KEY="votre_cle"
+python prototypes/lecture_ibi_ploumanach.py --metadata-only
+python prototypes/lecture_ibi_ploumanach.py
 ```
 
 Sur le Pico W : copier `pico_w/pico_bonbain.py`, renseigner `WIFI_SSID`,
@@ -76,5 +92,7 @@ Sur le Pico W : copier `pico_w/pico_bonbain.py`, renseigner `WIFI_SSID`,
 ## Tests
 
 ```bash
-python -m pytest tests/ -v
+python -m unittest discover -s tests -v
 ```
+
+Les tests unitaires n'ont pas besoin d'identifiants Copernicus ni de réseau.

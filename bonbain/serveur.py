@@ -1,15 +1,13 @@
 """Serveur BonBain pour Raspberry Pico W.
 
-Le Pico W se connecte à ce serveur (sur le réseau local) et interroge :
-- GET /bonbain        : état global — meilleure plage, LEDs, aiguille (JSON compact) ;
-- GET /bonbain/plages : classement détaillé de toutes les plages (JSON) ;
+Le Pico W se connecte à ce serveur sur le réseau local et interroge :
+- GET /bonbain        : état global — meilleure plage, LEDs, aiguille ;
+- GET /bonbain/plages : classement détaillé de toutes les plages ;
 - GET /bonbain/carte  : carte des plages avec indicateurs (PNG).
 
-Le serveur ne doit être joignable que depuis le réseau local (maison),
-jamais exposé sur Internet : il écoute par défaut sur 0.0.0.0 pour être
-accessible depuis le Raspberry Pico W du même réseau local. En mode dégradé
-(pas de clé API / pas de réseau), des conditions simulées sont utilisées
-pour que l'objet reste fonctionnel.
+Les conditions proviennent de Copernicus Marine. Si la collecte est
+indisponible, des conditions simulées permettent au serveur de répondre.
+Le serveur ne doit jamais être exposé sur Internet.
 """
 
 import json
@@ -25,49 +23,59 @@ import bonbain.opsys as opsys
 LOGGER = logging.getLogger("bonbain.serveur")
 
 PERIODE_DEFAUT = 5
-CLE_API_VARIABLE_ENV = "BONBAIN_OPENWEATHERMAP_KEY"
 
 
 def _conditions_simulees(plage):
-    """Conditions de repli déterministes pour une plage, utilisées quand les
-    API sont indisponibles : l'objet décoratif reste animé même sans réseau."""
+    """Conditions de repli déterministes quand Copernicus est indisponible."""
     return {
+        "vent_est_ms": 2.97,
+        "vent_nord_ms": -2.97,
         "vent_vitesse_ms": 4.2,
-        "vent_rafale_ms": 7.8,
         "vent_direction_deg": 315.0,
-        "temperature_air_c": 18.5,
         "temperature_mer_c": 16.0,
-        "nebulosite_pct": 35.0,
-        "ensoleillement_pct": 65.0,
+        "niveau_mer_m": 1.0,
+        "courant_est_ms": 0.1,
+        "courant_nord_ms": 0.1,
+        "courant_vitesse_ms": 0.14,
+        "vague_hauteur_m": 0.4,
+        "vague_direction_deg": 250.0,
+        "vague_periode_s": 4.0,
+        "vague_periode_pic_s": 6.0,
         "source": "simulation",
+        "horodatage": None,
     }
 
 
-def collecter_conditions(plage, apikey=None, ouvrir=None, log=None):
-    """Collecte les conditions d'une plage en fusionnant OpenWeatherMap,
-    Copernicus et, en dernier recours, la simulation."""
-    conditions = {}
-    meteo = collecte.collecter_openweathermap(plage, apikey=apikey, ouvrir=ouvrir, log=log)
-    if meteo:
-        conditions.update(meteo)
-    mer = collecte.collecter_copernicus(plage, ouvrir=ouvrir, log=log)
-    if mer:
-        conditions.update(mer)
-    if not conditions:
-        LOGGER.warning("Sources indisponibles pour %s : conditions simulées", plage["nom"])
-        conditions = _conditions_simulees(plage)
+def collecter_conditions_plages(plages, instant=None, datasets=None):
+    """Collecte groupée puis repli individuel sur les conditions simulées."""
+    plages = list(plages)
+    collectes = collecte.collecter_copernicus_plages(plages, instant, datasets)
+    conditions = []
+    for plage, valeurs in zip(plages, collectes):
+        if valeurs is None:
+            LOGGER.warning("Copernicus indisponible pour %s : simulation", plage["nom"])
+            valeurs = _conditions_simulees(plage)
+        conditions.append(valeurs)
     return conditions
 
 
-def evaluer_toutes_plages(jour=None, periode=PERIODE_DEFAUT, apikey=None, ouvrir=None, log=None):
-    """Évalue toutes les plages de la base et retourne le classement."""
+def collecter_conditions(plage, instant=None, datasets=None):
+    return collecter_conditions_plages([plage], instant, datasets)[0]
+
+
+def evaluer_toutes_plages(
+    jour=None, periode=PERIODE_DEFAUT, instant=None, datasets=None
+):
+    """Évalue toutes les plages avec une seule collecte Copernicus groupée."""
     if jour is None:
         jour = date.today()
     coefficient = opsys.coefficient_maree(jour)
-    rapports = []
-    for plage in base_plages.base_plages():
-        conditions = collecter_conditions(plage, apikey=apikey, ouvrir=ouvrir, log=log)
-        rapports.append(analyse.evaluer_plage(plage, conditions, coefficient, periode))
+    plages = base_plages.base_plages()
+    conditions = collecter_conditions_plages(plages, instant, datasets)
+    rapports = [
+        analyse.evaluer_plage(plage, valeurs, coefficient, periode)
+        for plage, valeurs in zip(plages, conditions)
+    ]
     return analyse.classer_plages(rapports), coefficient
 
 
@@ -97,20 +105,19 @@ class RequeteHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(404, "Route inconnue")
 
-    def _etat(self):
+    def _evaluer(self):
         options = self.serveur_options or {}
-        classement, coefficient = evaluer_toutes_plages(
+        return evaluer_toutes_plages(
             periode=options.get("periode", PERIODE_DEFAUT),
-            apikey=options.get("apikey"),
+            instant=options.get("instant"),
         )
+
+    def _etat(self):
+        classement, coefficient = self._evaluer()
         return etat_compact(classement, coefficient)
 
     def _classement(self):
-        options = self.serveur_options or {}
-        classement, coefficient = evaluer_toutes_plages(
-            periode=options.get("periode", PERIODE_DEFAUT),
-            apikey=options.get("apikey"),
-        )
+        classement, coefficient = self._evaluer()
         return {"coefficient_maree": coefficient, "plages": classement}
 
     def _repondre_json(self, donnees):
@@ -126,11 +133,7 @@ class RequeteHandler(BaseHTTPRequestHandler):
 
         import bonbain.affichage as affichage
 
-        options = self.serveur_options or {}
-        classement, _coefficient = evaluer_toutes_plages(
-            periode=options.get("periode", PERIODE_DEFAUT),
-            apikey=options.get("apikey"),
-        )
+        classement, _coefficient = self._evaluer()
         fig = affichage.afficher_resultats(classement, chemin_image=None)
         tampon = io.BytesIO()
         fig.savefig(tampon, format="png", dpi=100)
@@ -145,14 +148,12 @@ class RequeteHandler(BaseHTTPRequestHandler):
         LOGGER.info("HTTP %s %s", self.address_string(), format % args)
 
 
-def demarrer(hote="0.0.0.0", port=8266, periode=PERIODE_DEFAUT, apikey=None):
-    """Démarre le serveur HTTP pour le Pico W (réseau local uniquement)."""
-    import os
-
-    if apikey is None:
-        apikey = os.environ.get(CLE_API_VARIABLE_ENV)
+def demarrer(hote="0.0.0.0", port=8266, periode=PERIODE_DEFAUT, instant=None):
+    """Démarre le serveur HTTP pour le Pico W sur le réseau local."""
     handler = type(
-        "HandlerBonBain", (RequeteHandler,), {"serveur_options": {"periode": periode, "apikey": apikey}}
+        "HandlerBonBain",
+        (RequeteHandler,),
+        {"serveur_options": {"periode": periode, "instant": instant}},
     )
     serveur = HTTPServer((hote, port), handler)
     LOGGER.info("Serveur BonBain sur http://%s:%d (réseau local)", hote, port)
