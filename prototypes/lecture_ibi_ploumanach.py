@@ -7,7 +7,8 @@ Installation dans un environnement virtuel :
 Métadonnées sans téléchargement de données :
     python prototypes/lecture_ibi_ploumanach.py --metadata-only
 
-Lecture d'un horodatage et affichage des cellules, sans graphique :
+Lecture d'un horodatage et affichage des cellules, sans graphique. Sans dates
+explicites, le dernier horodatage commun aux datasets est utilisé :
     python prototypes/lecture_ibi_ploumanach.py
     python prototypes/lecture_ibi_ploumanach.py \
         --start-datetime "2026-12-27T00:00:00Z" \
@@ -24,7 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 DATASETS = (
@@ -54,13 +55,6 @@ LATITUDE_MIN = 48.79
 LATITUDE_MAX = 48.87
 
 
-def _date_defaut():
-    hier = datetime.now(timezone.utc).date() - timedelta(days=1)
-    return datetime(
-        hier.year, hier.month, hier.day, 12, tzinfo=timezone.utc
-    ).isoformat()
-
-
 def _analyser_date(valeur):
     date = datetime.fromisoformat(valeur.replace("Z", "+00:00"))
     if date.tzinfo is None:
@@ -86,8 +80,8 @@ def _analyser_arguments():
     )
     analyseur.add_argument(
         "--start-datetime",
-        default=_date_defaut(),
-        help="début UTC ; par défaut, hier à 12:00 UTC",
+        default=None,
+        help="début UTC ; par défaut, dernier horodatage commun aux datasets",
     )
     analyseur.add_argument(
         "--end-datetime",
@@ -136,12 +130,16 @@ def _service(dataset, nom):
     raise ValueError(f"Service {nom} absent du dataset {dataset['dataset_id']}")
 
 
-def _formater_temps_metadata(coordonnee, cle):
+def _date_metadata(coordonnee, cle):
     valeur = float(coordonnee[cle])
     unite = coordonnee.get("coordinate_unit", "")
     if "milliseconds" in unite:
         valeur /= 1000.0
-    return datetime.fromtimestamp(valeur, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(valeur, tz=timezone.utc)
+
+
+def _formater_temps_metadata(coordonnee, cle):
+    return _date_metadata(coordonnee, cle).isoformat()
 
 
 def _afficher_metadonnees(executable, specification):
@@ -176,6 +174,52 @@ def _afficher_metadonnees(executable, specification):
                 f"  {nom} : {coordonnee['minimum_value']} à "
                 f"{coordonnee['maximum_value']}, pas {coordonnee.get('step')}"
             )
+
+
+def _bornes_temps(executable, specification):
+    dataset_id = specification["dataset_id"]
+    metadonnees = _decrire(executable, dataset_id)
+    _, dataset = _trouver_dataset(metadonnees, dataset_id)
+    service = _service(dataset, "arco-geo-series")
+    coordonnees = service["variables"][0].get("coordinates", [])
+    for coordonnee in coordonnees:
+        if coordonnee.get("coordinate_id") == "time":
+            return (
+                _date_metadata(coordonnee, "minimum_value"),
+                _date_metadata(coordonnee, "maximum_value"),
+            )
+    raise ValueError(f"Coordonnée time absente du dataset {dataset_id}")
+
+
+def _periode_demandee(executable, arguments):
+    bornes = {
+        specification["cle"]: _bornes_temps(executable, specification)
+        for specification in DATASETS
+    }
+    if arguments.start_datetime is None and arguments.end_datetime is None:
+        debut_commun = max(minimum for minimum, _ in bornes.values())
+        fin_commune = min(maximum for _, maximum in bornes.values())
+        if fin_commune < debut_commun:
+            raise ValueError("Les datasets n'ont aucun horodatage commun")
+        return fin_commune, fin_commune, True
+
+    debut = datetime.fromisoformat(
+        _analyser_date(arguments.start_datetime or arguments.end_datetime)
+    )
+    fin = datetime.fromisoformat(
+        _analyser_date(arguments.end_datetime or arguments.start_datetime)
+    )
+    if debut > fin:
+        raise ValueError("La date de début doit précéder la date de fin")
+    for specification in DATASETS:
+        minimum, maximum = bornes[specification["cle"]]
+        if debut < minimum or fin > maximum:
+            raise ValueError(
+                f"Période [{debut.isoformat()}, {fin.isoformat()}] hors limites "
+                f"pour {specification['dataset_id']} : "
+                f"[{minimum.isoformat()}, {maximum.isoformat()}]"
+            )
+    return debut, fin, False
 
 
 def _extraire(executable, specification, debut, fin, dossier):
@@ -264,20 +308,25 @@ def _executer(arguments):
     print("Prototype BonBain — Copernicus Marine — Ploumanac'h")
     print(
         f"Zone : longitude {LONGITUDE_MIN} à {LONGITUDE_MAX}, "
-        f"latitude {LATITUDE_MIN} à {LATITUDE_MAX}"
+        f"latitude {LATITUDE_MIN} à {LATITUDE_MAX}",
+        flush=True,
     )
     if arguments.metadata_only:
         for specification in DATASETS:
             _afficher_metadonnees(arguments.copernicusmarine, specification)
         return 0
 
-    debut = _analyser_date(arguments.start_datetime)
-    fin = _analyser_date(arguments.end_datetime or arguments.start_datetime)
-    if datetime.fromisoformat(debut) > datetime.fromisoformat(fin):
-        raise ValueError("La date de début doit précéder la date de fin")
-    print(f"Période : {debut} à {fin}")
+    debut, fin, automatique = _periode_demandee(
+        arguments.copernicusmarine, arguments
+    )
+    if automatique:
+        print(f"Dernier horodatage commun : {debut.isoformat()}")
+    else:
+        print(f"Période : {debut.isoformat()} à {fin.isoformat()}")
 
-    with tempfile.TemporaryDirectory(prefix="bonbain-ibi-") as dossier_temporaire:
+    with tempfile.TemporaryDirectory(
+        prefix="bonbain-copernicus-"
+    ) as dossier_temporaire:
         dossier = Path(dossier_temporaire)
         for specification in DATASETS:
             print(f"\n=== {specification['titre']} ===")
@@ -285,8 +334,8 @@ def _executer(arguments):
             chemin = _extraire(
                 arguments.copernicusmarine,
                 specification,
-                debut,
-                fin,
+                debut.isoformat(),
+                fin.isoformat(),
                 dossier,
             )
             _afficher_valeurs(chemin, specification)
