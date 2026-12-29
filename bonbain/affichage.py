@@ -15,6 +15,7 @@ import os
 import matplotlib
 import matplotlib.pyplot as plt
 
+import bonbain.analyse as analyse
 import bonbain.fond_carte as fond_carte
 
 LOGGER = logging.getLogger("bonbain.affichage")
@@ -84,7 +85,15 @@ def tableau_leds(fig, meilleur):
     ax_led.axis("off")
     ax_led.set_title("Indicateurs (meilleure plage : %s)" % meilleur["nom"])
     _disque_led(ax_led, 0.4, 0.55, COULEURS_LED[meilleur["couleur_led"]], "Score", "%s (%d/100)" % (meilleur["couleur_led"], meilleur["score"]))
-    _disque_led(ax_led, 1.1, 0.55, COULEURS_LED[meilleur["led_vent"]], "Vent", "%s (%.1f m/s)" % (meilleur["led_vent"], meilleur["vitesse_vent_ms"]))
+    vitesse_noeuds = analyse.noeuds_depuis_ms(meilleur["vitesse_vent_ms"])
+    _disque_led(
+        ax_led,
+        1.1,
+        0.55,
+        COULEURS_LED[meilleur["led_vent"]],
+        "Vent",
+        "%s (%.1f nœuds)" % (meilleur["led_vent"], vitesse_noeuds),
+    )
     return ax_led
 
 
@@ -111,7 +120,7 @@ def aiguille_vent(fig, direction_deg, vitesse_ms=None):
     )
     texte = "Vent %.0f°" % direction_deg
     if vitesse_ms is not None:
-        texte += " — %.1f m/s" % vitesse_ms
+        texte += " — %.1f nœuds" % analyse.noeuds_depuis_ms(vitesse_ms)
     ax_boussole.text(0, -1.25, texte, ha="center", fontsize=10)
     return ax_boussole
 
