@@ -1,4 +1,4 @@
-"""Prototype de lecture texte des datasets Copernicus IBI à Ploumanac'h.
+"""Prototype de lecture texte des datasets Copernicus à Ploumanac'h.
 
 Installation dans un environnement virtuel :
     python -m pip install copernicusmarine
@@ -40,6 +40,12 @@ DATASETS = (
         "dataset_id": "cmems_mod_ibi_wav_anfc_0.027deg_PT1H-i",
         "variables": ("VHM0", "VMDR", "VTM02", "VTPK"),
     },
+    {
+        "cle": "wind",
+        "titre": "WIND_GLO_PHY_L4_NRT_012_004 — vent de surface horaire L4 NRT",
+        "dataset_id": "cmems_obs-wind_glo_phy_nrt_l4_0.125deg_PT1H",
+        "variables": ("eastward_wind", "northward_wind"),
+    },
 )
 
 LONGITUDE_MIN = -3.56
@@ -71,7 +77,7 @@ def _executable_defaut():
 
 def _analyser_arguments():
     analyseur = argparse.ArgumentParser(
-        description="Lit deux datasets IBI et affiche leurs valeurs en texte."
+        description="Lit les datasets Copernicus et affiche leurs valeurs en texte."
     )
     analyseur.add_argument(
         "--metadata-only",
@@ -173,7 +179,7 @@ def _afficher_metadonnees(executable, specification):
 
 
 def _extraire(executable, specification, debut, fin, dossier):
-    sortie = dossier / f"ibi-{specification['cle']}.nc"
+    sortie = dossier / f"copernicus-{specification['cle']}.nc"
     commande = [
         executable,
         "subset",
@@ -255,7 +261,7 @@ def _afficher_valeurs(chemin, specification):
 
 
 def _executer(arguments):
-    print("Prototype BonBain — Copernicus IBI — Ploumanac'h")
+    print("Prototype BonBain — Copernicus Marine — Ploumanac'h")
     print(
         f"Zone : longitude {LONGITUDE_MIN} à {LONGITUDE_MAX}, "
         f"latitude {LATITUDE_MIN} à {LATITUDE_MAX}"
