@@ -1,14 +1,15 @@
-"""Analyse des données : note de baignade par plage, puis classement.
+"""Analyse des données Copernicus : note de baignade puis classement.
 
-Chaque plage reçoit une note de 0 à 100 par critère, puis une note globale
-sur 100 (moyenne pondérée) :
-- hauteur d'eau disponible (25 %),
-- force du vent (20 %),
-- orientation du vent par rapport à la plage (15 %),
-- type de plage (10 %),
-- température (15 %),
-- ensoleillement (10 %),
+Les critères utilisent uniquement les données disponibles :
+- hauteur d'eau disponible (28 %) ;
+- force du vent (22 %) ;
+- orientation du vent par rapport à la plage (17 %) ;
+- type de plage (11 %) ;
+- température de l'eau (17 %) ;
 - fréquentation (5 %).
+
+Si un critère est absent, les poids des autres critères sont recalculés.
+Les vagues et les courants sont collectés et exposés sans être notés.
 """
 
 SEUILS_COULEURS = ((50.0, "rouge"), (75.0, "orange"), (101.0, "vert"))
@@ -17,18 +18,21 @@ TYPES_PLAGE_SCORE = {"sable": 100.0, "galets": 70.0, "boue": 30.0}
 FREQUENTATION_SCORE = {"faible": 100.0, "moyen": 80.0, "bondé": 40.0}
 
 POIDS_CRITERES = {
-    "hauteur_eau": 0.25,
-    "vent_force": 0.20,
-    "vent_orientation": 0.15,
-    "type_plage": 0.10,
-    "temperature": 0.15,
-    "ensoleillement": 0.10,
+    "hauteur_eau": 0.28,
+    "vent_force": 0.22,
+    "vent_orientation": 0.17,
+    "type_plage": 0.11,
+    "temperature": 0.17,
     "frequentation": 0.05,
 }
 
 
 def _borne(valeur, minimum=0.0, maximum=100.0):
     return max(minimum, min(maximum, valeur))
+
+
+def _arrondir(valeur, chiffres):
+    return round(float(valeur), chiffres) if valeur is not None else None
 
 
 def note_hauteur_eau(hauteur_m):
@@ -39,12 +43,10 @@ def note_hauteur_eau(hauteur_m):
     return _borne(20.0 * hauteur_m)
 
 
-def note_vent_force(vitesse_ms, rafale_ms=None):
+def note_vent_force(vitesse_ms):
     """Note selon la force du vent. Moins de 3 m/s = parfait, au-delà de
-    10 m/s = baignade déplaisante."""
+    12 m/s = baignade déplaisante."""
     vitesse = float(vitesse_ms)
-    if rafale_ms is not None:
-        vitesse = max(vitesse, 0.6 * float(rafale_ms))
     if vitesse <= 3.0:
         return 100.0
     if vitesse >= 12.0:
@@ -80,18 +82,9 @@ def note_type_plage(type_plage_str):
     return _borne(TYPES_PLAGE_SCORE.get(type_plage_str, 50.0))
 
 
-def note_temperature(air_c, mer_c=None):
-    """Note selon la température de l'air, pondérée par celle de la mer
-    (la moyenne air/mer compte pour 60 % si la donnée mer est disponible)."""
-    note_air = _borne((float(air_c) - 15.0) * (100.0 / 13.0))
-    if mer_c is None:
-        return note_air
-    note_mer = _borne((float(mer_c) - 14.0) * (100.0 / 8.0))
-    return _borne(0.4 * note_air + 0.6 * note_mer)
-
-
-def note_ensoleillement(pct):
-    return _borne(float(pct))
+def note_temperature(mer_c):
+    """Note selon la température de l'eau : 14 °C = 0, 22 °C et plus = 100."""
+    return _borne((float(mer_c) - 14.0) * (100.0 / 8.0))
 
 
 def note_frequentation(niveau):
@@ -99,9 +92,15 @@ def note_frequentation(niveau):
 
 
 def note_globale(notes):
-    """Note globale sur 100 : moyenne pondérée des critères."""
-    total = sum(POIDS_CRITERES[critere] * notes[critere] for critere in POIDS_CRITERES)
-    return round(total, 1)
+    """Moyenne pondérée en recalculant les poids des critères disponibles."""
+    criteres = [critere for critere in POIDS_CRITERES if critere in notes]
+    poids_total = sum(POIDS_CRITERES[critere] for critere in criteres)
+    if poids_total == 0.0:
+        return 0.0
+    total = sum(
+        POIDS_CRITERES[critere] * notes[critere] for critere in criteres
+    )
+    return round(total / poids_total, 1)
 
 
 def couleur_score(score):
@@ -132,42 +131,50 @@ def niveau_frequentation(plage, periode):
 
 
 def evaluer_plage(plage, conditions, coefficient, periode):
-    """Évalue une plage complète et retourne un rapport détaillé.
-
-    `conditions` regroupe les données collectées (openweathermap/copernicus),
-    `coefficient` est le coefficient de marée du jour et `periode` l'indice de
-    fréquentation de la période (1 = très calme, 9 = très fréquentée).
-    """
+    """Évalue une plage à partir des conditions Copernicus ou simulées."""
     import bonbain.opsys as opsys
 
     hauteur_eau, type_plage_str = opsys.hauteur_eau_plage(plage, coefficient)
-    vitesse_vent = conditions.get("vent_vitesse_ms", 0.0)
-    rafale = conditions.get("vent_rafale_ms")
-    direction_vent = conditions.get("vent_direction_deg", 0.0)
-    notes = {
-        "hauteur_eau": note_hauteur_eau(hauteur_eau),
-        "vent_force": note_vent_force(vitesse_vent, rafale),
-        "vent_orientation": note_vent_orientation(direction_vent, plage["orientation_mer"]),
-        "type_plage": note_type_plage(type_plage_str),
-        "temperature": note_temperature(
-            conditions.get("temperature_air_c", 0.0),
-            conditions.get("temperature_mer_c"),
-        ),
-        "ensoleillement": note_ensoleillement(conditions.get("ensoleillement_pct", 0.0)),
-        "frequentation": note_frequentation(niveau_frequentation(plage, periode)),
-    }
+    vitesse_vent = conditions.get("vent_vitesse_ms")
+    direction_vent = conditions.get("vent_direction_deg")
+    temperature_mer = conditions.get("temperature_mer_c")
+    frequentation = niveau_frequentation(plage, periode)
+
+    notes = {"hauteur_eau": note_hauteur_eau(hauteur_eau)}
+    if vitesse_vent is not None:
+        notes["vent_force"] = note_vent_force(vitesse_vent)
+    if direction_vent is not None:
+        notes["vent_orientation"] = note_vent_orientation(
+            direction_vent, plage["orientation_mer"]
+        )
+    notes["type_plage"] = note_type_plage(type_plage_str)
+    if temperature_mer is not None:
+        notes["temperature"] = note_temperature(temperature_mer)
+    notes["frequentation"] = note_frequentation(frequentation)
     score = note_globale(notes)
+
     return {
         "nom": plage["nom"],
         "score": score,
         "couleur_led": couleur_score(score),
-        "led_vent": couleur_vent(vitesse_vent),
-        "direction_vent_deg": round(direction_vent, 1),
-        "vitesse_vent_ms": round(vitesse_vent, 1),
+        "led_vent": couleur_vent(vitesse_vent) if vitesse_vent is not None else None,
+        "direction_vent_deg": _arrondir(direction_vent, 1),
+        "vitesse_vent_ms": _arrondir(vitesse_vent, 1),
         "hauteur_eau_m": round(hauteur_eau, 2),
         "type_plage": type_plage_str,
-        "frequentation": niveau_frequentation(plage, periode),
-        "notes_detail": {critere: round(valeur, 1) for critere, valeur in notes.items()},
+        "frequentation": frequentation,
+        "notes_detail": {
+            critere: round(valeur, 1) for critere, valeur in notes.items()
+        },
+        "temperature_mer_c": _arrondir(temperature_mer, 2),
+        "niveau_mer_m": _arrondir(conditions.get("niveau_mer_m"), 3),
+        "courant_vitesse_ms": _arrondir(conditions.get("courant_vitesse_ms"), 3),
+        "vague_hauteur_m": _arrondir(conditions.get("vague_hauteur_m"), 2),
+        "vague_direction_deg": _arrondir(conditions.get("vague_direction_deg"), 1),
+        "vague_periode_s": _arrondir(conditions.get("vague_periode_s"), 2),
+        "vague_periode_pic_s": _arrondir(conditions.get("vague_periode_pic_s"), 2),
+        "source": conditions.get("source"),
+        "horodatage": conditions.get("horodatage"),
         "description": plage["description"],
         "longitude": plage["longitude"],
         "latitude": plage["latitude"],

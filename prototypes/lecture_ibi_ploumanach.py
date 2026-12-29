@@ -19,54 +19,24 @@ variables d'environnement. Ils ne doivent pas être écrits dans ce fichier.
 """
 
 import argparse
-import json
 import math
-import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
 from pathlib import Path
 
-DATASETS = (
-    {
-        "cle": "phy",
-        "titre": "IBI Physics — champs de surface horaires moyens",
-        "dataset_id": "cmems_mod_ibi_phy_anfc_0.027deg-2D_PT1H-m",
-        "variables": ("thetao", "uo", "vo", "zos"),
-    },
-    {
-        "cle": "wav",
-        "titre": "IBI Waves — champs de vagues horaires instantanés",
-        "dataset_id": "cmems_mod_ibi_wav_anfc_0.027deg_PT1H-i",
-        "variables": ("VHM0", "VMDR", "VTM02", "VTPK"),
-    },
-    {
-        "cle": "wind",
-        "titre": "WIND_GLO_PHY_L4_NRT_012_004 — vent de surface horaire L4 NRT",
-        "dataset_id": "cmems_obs-wind_glo_phy_nrt_l4_0.125deg_PT1H",
-        "variables": ("eastward_wind", "northward_wind"),
-    },
-)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-LONGITUDE_MIN = -3.56
-LONGITUDE_MAX = -3.44
-LATITUDE_MIN = 48.79
-LATITUDE_MAX = 48.87
+import bonbain.collecte as collecte
 
+DATASETS = collecte.DATASETS
 
-def _analyser_date(valeur):
-    date = datetime.fromisoformat(valeur.replace("Z", "+00:00"))
-    if date.tzinfo is None:
-        date = date.replace(tzinfo=timezone.utc)
-    return date.astimezone(timezone.utc).isoformat()
-
-
-def _executable_defaut():
-    voisin = Path(sys.executable).with_name("copernicusmarine")
-    if voisin.is_file():
-        return str(voisin)
-    return shutil.which("copernicusmarine") or "copernicusmarine"
+LIMITES = {
+    "minimum_longitude": -3.56,
+    "maximum_longitude": -3.44,
+    "minimum_latitude": 48.79,
+    "maximum_latitude": 48.87,
+}
 
 
 def _analyser_arguments():
@@ -90,65 +60,19 @@ def _analyser_arguments():
     )
     analyseur.add_argument(
         "--copernicusmarine",
-        default=_executable_defaut(),
+        default=collecte.executable_defaut(),
         help="chemin de l'exécutable Copernicus Marine Toolbox",
     )
     return analyseur.parse_args()
 
 
-def _decrire(executable, dataset_id):
-    resultat = subprocess.run(
-        [
-            executable,
-            "describe",
-            "--dataset-id",
-            dataset_id,
-            "--return-fields",
-            "all",
-            "--disable-progress-bar",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return json.loads(resultat.stdout)
-
-
-def _trouver_dataset(metadonnees, dataset_id):
-    for produit in metadonnees.get("products", []):
-        for dataset in produit.get("datasets", []):
-            if dataset.get("dataset_id") == dataset_id:
-                return produit, dataset
-    raise ValueError(f"Dataset absent des métadonnées : {dataset_id}")
-
-
-def _service(dataset, nom):
-    version = dataset["versions"][0]
-    for service in version["parts"][0]["services"]:
-        if service.get("service_name") == nom:
-            return service
-    raise ValueError(f"Service {nom} absent du dataset {dataset['dataset_id']}")
-
-
-def _date_metadata(coordonnee, cle):
-    valeur = float(coordonnee[cle])
-    unite = coordonnee.get("coordinate_unit", "")
-    if "milliseconds" in unite:
-        valeur /= 1000.0
-    return datetime.fromtimestamp(valeur, tz=timezone.utc)
-
-
-def _formater_temps_metadata(coordonnee, cle):
-    return _date_metadata(coordonnee, cle).isoformat()
-
-
 def _afficher_metadonnees(executable, specification):
     dataset_id = specification["dataset_id"]
-    metadonnees = _decrire(executable, dataset_id)
-    produit, dataset = _trouver_dataset(metadonnees, dataset_id)
+    metadonnees = collecte.decrire(executable, dataset_id)
+    produit, dataset = collecte.trouver_dataset(metadonnees, dataset_id)
     version = dataset["versions"][0]
-    variables = _service(dataset, "original-files")["variables"]
-    service_arco = _service(dataset, "arco-geo-series")
+    variables = collecte.service(dataset, "original-files")["variables"]
+    service_arco = collecte.service(dataset, "arco-geo-series")
     coordonnees = service_arco["variables"][0].get("coordinates", [])
 
     print(f"\n=== {specification['titre']} ===")
@@ -166,8 +90,8 @@ def _afficher_metadonnees(executable, specification):
     for coordonnee in coordonnees:
         nom = coordonnee["coordinate_id"]
         if nom == "time":
-            minimum = _formater_temps_metadata(coordonnee, "minimum_value")
-            maximum = _formater_temps_metadata(coordonnee, "maximum_value")
+            minimum = collecte.formater_temps_metadata(coordonnee, "minimum_value")
+            maximum = collecte.formater_temps_metadata(coordonnee, "maximum_value")
             print(f"  {nom} : {minimum} à {maximum}")
         else:
             print(
@@ -176,86 +100,10 @@ def _afficher_metadonnees(executable, specification):
             )
 
 
-def _bornes_temps(executable, specification):
-    dataset_id = specification["dataset_id"]
-    metadonnees = _decrire(executable, dataset_id)
-    _, dataset = _trouver_dataset(metadonnees, dataset_id)
-    service = _service(dataset, "arco-geo-series")
-    coordonnees = service["variables"][0].get("coordinates", [])
-    for coordonnee in coordonnees:
-        if coordonnee.get("coordinate_id") == "time":
-            return (
-                _date_metadata(coordonnee, "minimum_value"),
-                _date_metadata(coordonnee, "maximum_value"),
-            )
-    raise ValueError(f"Coordonnée time absente du dataset {dataset_id}")
-
-
-def _periode_demandee(executable, arguments):
-    bornes = {
-        specification["cle"]: _bornes_temps(executable, specification)
-        for specification in DATASETS
-    }
-    if arguments.start_datetime is None and arguments.end_datetime is None:
-        debut_commun = max(minimum for minimum, _ in bornes.values())
-        fin_commune = min(maximum for _, maximum in bornes.values())
-        if fin_commune < debut_commun:
-            raise ValueError("Les datasets n'ont aucun horodatage commun")
-        return fin_commune, fin_commune, True
-
-    debut = datetime.fromisoformat(
-        _analyser_date(arguments.start_datetime or arguments.end_datetime)
-    )
-    fin = datetime.fromisoformat(
-        _analyser_date(arguments.end_datetime or arguments.start_datetime)
-    )
-    if debut > fin:
-        raise ValueError("La date de début doit précéder la date de fin")
-    for specification in DATASETS:
-        minimum, maximum = bornes[specification["cle"]]
-        if debut < minimum or fin > maximum:
-            raise ValueError(
-                f"Période [{debut.isoformat()}, {fin.isoformat()}] hors limites "
-                f"pour {specification['dataset_id']} : "
-                f"[{minimum.isoformat()}, {maximum.isoformat()}]"
-            )
-    return debut, fin, False
-
-
 def _extraire(executable, specification, debut, fin, dossier):
-    sortie = dossier / f"copernicus-{specification['cle']}.nc"
-    commande = [
-        executable,
-        "subset",
-        "--dataset-id",
-        specification["dataset_id"],
-        "--start-datetime",
-        debut,
-        "--end-datetime",
-        fin,
-        "--minimum-longitude",
-        str(LONGITUDE_MIN),
-        "--maximum-longitude",
-        str(LONGITUDE_MAX),
-        "--minimum-latitude",
-        str(LATITUDE_MIN),
-        "--maximum-latitude",
-        str(LATITUDE_MAX),
-        "--coordinates-selection-method",
-        "outside",
-        "--output-directory",
-        str(dossier),
-        "--output-filename",
-        sortie.name,
-        "--file-format",
-        "netcdf",
-        "--overwrite",
-        "--disable-progress-bar",
-    ]
-    for variable in specification["variables"]:
-        commande.extend(["--variable", variable])
-    subprocess.run(commande, check=True)
-    return sortie
+    return collecte.extraire(
+        executable, specification, debut, fin, dossier, LIMITES
+    )
 
 
 def _formater_nombre(valeur):
@@ -307,8 +155,9 @@ def _afficher_valeurs(chemin, specification):
 def _executer(arguments):
     print("Prototype BonBain — Copernicus Marine — Ploumanac'h")
     print(
-        f"Zone : longitude {LONGITUDE_MIN} à {LONGITUDE_MAX}, "
-        f"latitude {LATITUDE_MIN} à {LATITUDE_MAX}",
+        f"Zone : longitude {LIMITES['minimum_longitude']} à "
+        f"{LIMITES['maximum_longitude']}, latitude "
+        f"{LIMITES['minimum_latitude']} à {LIMITES['maximum_latitude']}",
         flush=True,
     )
     if arguments.metadata_only:
@@ -316,7 +165,7 @@ def _executer(arguments):
             _afficher_metadonnees(arguments.copernicusmarine, specification)
         return 0
 
-    debut, fin, automatique = _periode_demandee(
+    debut, fin, automatique = collecte.periode_demandee(
         arguments.copernicusmarine, arguments
     )
     if automatique:
