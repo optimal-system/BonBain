@@ -1,10 +1,15 @@
 """Tests du projet BonBain."""
 
+import io
+import tempfile
 import unittest
 from argparse import Namespace
+from contextlib import redirect_stdout
 from datetime import date, datetime, timezone
+from pathlib import Path
 from unittest.mock import patch
 
+import bonbain.__main__ as principal
 import bonbain.analyse as analyse
 import bonbain.base_plages as base_plages
 import bonbain.collecte as collecte
@@ -38,6 +43,14 @@ def echantillons_exemple():
 
 def conditions_exemple():
     return collecte.normaliser_copernicus(echantillons_exemple())
+
+
+def classement_exemple():
+    rapports = [
+        analyse.evaluer_plage(plage, conditions_exemple(), 100, 5)
+        for plage in base_plages.base_plages()
+    ]
+    return analyse.classer_plages(rapports)
 
 
 class TestBasePlages(unittest.TestCase):
@@ -258,6 +271,26 @@ class TestAnalyse(unittest.TestCase):
         self.assertLess(analyse.note_vent_orientation(265.0, (240, 290)), 50.0)
         self.assertGreater(analyse.note_vent_orientation(65.0, (240, 290)), 50.0)
 
+    def test_note_vague_hauteur(self):
+        self.assertEqual(analyse.note_vague_hauteur(0.3), 100.0)
+        self.assertEqual(analyse.note_vague_hauteur(1.5), 0.0)
+        self.assertEqual(analyse.note_vague_hauteur(0.9), 50.0)
+        self.assertGreater(
+            analyse.note_vague_hauteur(0.4), analyse.note_vague_hauteur(1.0)
+        )
+
+    def test_note_vagues(self):
+        self.assertAlmostEqual(
+            analyse.note_vagues(0.9, 180.0, (340, 30)), 65.0
+        )
+        self.assertAlmostEqual(
+            analyse.note_vagues(0.3, 5.0, (340, 30)), 70.0
+        )
+
+    def test_conversion_noeuds(self):
+        self.assertAlmostEqual(analyse.noeuds_depuis_ms(1.0), 1.94384449244)
+        self.assertIsNone(analyse.noeuds_depuis_ms(None))
+
     def test_note_temperature(self):
         self.assertEqual(analyse.note_temperature(22.0), 100.0)
         self.assertEqual(analyse.note_temperature(14.0), 0.0)
@@ -280,7 +313,7 @@ class TestAnalyse(unittest.TestCase):
 
     def test_note_globale_repondere(self):
         notes = {"hauteur_eau": 100.0, "vent_force": 0.0}
-        self.assertEqual(analyse.note_globale(notes), 56.0)
+        self.assertEqual(analyse.note_globale(notes), 55.6)
         self.assertEqual(analyse.note_globale({}), 0.0)
 
     def test_frequentation(self):
@@ -300,6 +333,9 @@ class TestAnalyse(unittest.TestCase):
         self.assertEqual(rapport["type_plage"], "sable")
         self.assertGreater(rapport["score"], 75.0)
         self.assertEqual(rapport["vague_hauteur_m"], 0.8)
+        self.assertAlmostEqual(rapport["notes_detail"]["vagues"], 70.8, places=1)
+        self.assertEqual(rapport["vitesse_vent_noeuds"], 9.7)
+        self.assertEqual(rapport["vitesse_vent_ms"], 5.0)
         self.assertEqual(rapport["source"], "copernicus")
         self.assertNotIn("ensoleillement", rapport["notes_detail"])
 
@@ -310,6 +346,16 @@ class TestAnalyse(unittest.TestCase):
         rapport = analyse.evaluer_plage(plage, conditions, coefficient=100, periode=2)
         self.assertNotIn("temperature", rapport["notes_detail"])
         self.assertIsNone(rapport["temperature_mer_c"])
+
+    def test_evaluer_plage_sans_vagues(self):
+        plage = base_plages.tourony()
+        conditions = conditions_exemple()
+        del conditions["vague_hauteur_m"]
+        del conditions["vague_direction_deg"]
+        rapport = analyse.evaluer_plage(plage, conditions, coefficient=100, periode=2)
+        self.assertNotIn("vagues", rapport["notes_detail"])
+        self.assertIsNone(rapport["vague_hauteur_m"])
+        self.assertIsNone(rapport["vague_direction_deg"])
 
     def test_classer_plages(self):
         rapports = [
@@ -326,13 +372,16 @@ class TestServeur(unittest.TestCase):
         classement = [
             {"nom": "Tourony", "score": 80.0, "couleur_led": "vert",
              "led_vent": "bleu", "direction_vent_deg": 180.0,
-             "vitesse_vent_ms": 2.0},
+             "vitesse_vent_ms": 2.0, "vitesse_vent_noeuds": 3.9,
+             "vague_hauteur_m": 0.4},
         ]
         etat = serveur.etat_compact(classement, 70)
         self.assertEqual(etat["meilleure_plage"], "Tourony")
         self.assertEqual(etat["led_score"], "vert")
         self.assertEqual(etat["led_vent"], "bleu")
         self.assertEqual(etat["aiguille_vent_deg"], 180.0)
+        self.assertEqual(etat["vitesse_vent_noeuds"], 3.9)
+        self.assertEqual(etat["vague_hauteur_m"], 0.4)
         self.assertEqual(etat["coefficient_maree"], 70)
 
     def test_collecte_degradee_simulation(self):
@@ -379,6 +428,64 @@ class TestServeur(unittest.TestCase):
             self.assertLessEqual(rapport["direction_vent_deg"], 360.0)
             self.assertIn("vague_hauteur_m", rapport)
             self.assertNotIn("ensoleillement", rapport["notes_detail"])
+
+
+class TestRapportTexte(unittest.TestCase):
+    def test_contient_trois_plages_vagues_et_noeuds(self):
+        texte = principal.formater_classement(classement_exemple(), 33)
+        for plage in base_plages.base_plages():
+            self.assertIn(plage["nom"], texte)
+        self.assertEqual(texte.count("   Vent :"), 3)
+        self.assertEqual(texte.count("   Vagues :"), 3)
+        self.assertIn("nœuds", texte)
+        self.assertNotIn("m/s", texte)
+        self.assertIn("Vagues : 0.80 m", texte)
+        self.assertIn("vagues=", texte)
+
+    def test_affichage_et_fichier_sont_identiques(self):
+        classement = classement_exemple()
+        attendu = principal.formater_classement(classement, 33)
+        with redirect_stdout(io.StringIO()) as sortie:
+            affiche = principal.afficher_classement(classement, 33)
+        self.assertEqual(affiche, attendu)
+        self.assertEqual(sortie.getvalue(), attendu)
+        with tempfile.TemporaryDirectory() as dossier:
+            chemin = Path(dossier) / "rapport.txt"
+            ecrit = principal.enregistrer_rapport(chemin, classement, 33)
+            self.assertEqual(ecrit, attendu)
+            self.assertEqual(chemin.read_text(encoding="utf-8"), attendu)
+
+
+class TestAffichageNoeuds(unittest.TestCase):
+    def test_image_utilise_noeuds(self):
+        try:
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+            import bonbain.affichage as affichage
+        except ImportError:
+            self.skipTest("matplotlib est optionnel pour ce test")
+
+        rapport = classement_exemple()[0]
+        figure = plt.figure()
+        try:
+            affichage.tableau_leds(figure, rapport)
+            affichage.aiguille_vent(
+                figure,
+                rapport["direction_vent_deg"],
+                rapport["vitesse_vent_ms"],
+            )
+            textes = [
+                texte.get_text()
+                for axe in figure.axes
+                for texte in axe.texts
+            ]
+        finally:
+            plt.close(figure)
+        contenu = " ".join(textes)
+        self.assertIn("nœuds", contenu)
+        self.assertNotIn("m/s", contenu)
+        self.assertIn(f"{rapport['vitesse_vent_noeuds']:.1f} nœuds", contenu)
 
 
 if __name__ == "__main__":

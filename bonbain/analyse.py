@@ -1,15 +1,16 @@
 """Analyse des données Copernicus : note de baignade puis classement.
 
 Les critères utilisent uniquement les données disponibles :
-- hauteur d'eau disponible (28 %) ;
-- force du vent (22 %) ;
-- orientation du vent par rapport à la plage (17 %) ;
-- type de plage (11 %) ;
-- température de l'eau (17 %) ;
+- hauteur d'eau disponible (25 %) ;
+- force du vent (20 %) ;
+- orientation du vent par rapport à la plage (15 %) ;
+- vagues, hauteur et direction (10 %) ;
+- type de plage (10 %) ;
+- température de l'eau (15 %) ;
 - fréquentation (5 %).
 
 Si un critère est absent, les poids des autres critères sont recalculés.
-Les vagues et les courants sont collectés et exposés sans être notés.
+Les courants sont collectés et exposés sans être notés.
 """
 
 SEUILS_COULEURS = ((50.0, "rouge"), (75.0, "orange"), (101.0, "vert"))
@@ -18,13 +19,22 @@ TYPES_PLAGE_SCORE = {"sable": 100.0, "galets": 70.0, "boue": 30.0}
 FREQUENTATION_SCORE = {"faible": 100.0, "moyen": 80.0, "bondé": 40.0}
 
 POIDS_CRITERES = {
-    "hauteur_eau": 0.28,
-    "vent_force": 0.22,
-    "vent_orientation": 0.17,
-    "type_plage": 0.11,
-    "temperature": 0.17,
+    "hauteur_eau": 0.25,
+    "vent_force": 0.20,
+    "vent_orientation": 0.15,
+    "vagues": 0.10,
+    "type_plage": 0.10,
+    "temperature": 0.15,
     "frequentation": 0.05,
 }
+
+FACTEUR_NOEUDS = 1.9438444924406046
+
+
+def noeuds_depuis_ms(vitesse_ms):
+    if vitesse_ms is None:
+        return None
+    return float(vitesse_ms) * FACTEUR_NOEUDS
 
 
 def _borne(valeur, minimum=0.0, maximum=100.0):
@@ -76,6 +86,23 @@ def note_vent_orientation(vent_deg, orientation_mer):
     if ecart <= 90.0:
         return _borne(100.0 - (100.0 * ecart) / 90.0)
     return 100.0
+
+
+def note_vague_hauteur(hauteur_m):
+    """Note de hauteur significative : 100 jusqu'à 0,3 m, 0 à 1,5 m et plus."""
+    hauteur = float(hauteur_m)
+    if hauteur <= 0.3:
+        return 100.0
+    if hauteur >= 1.5:
+        return 0.0
+    return _borne(100.0 * (1.5 - hauteur) / 1.2)
+
+
+def note_vagues(hauteur_m, direction_deg, orientation_mer):
+    """Note des vagues : 70 % hauteur significative et 30 % direction."""
+    note_hauteur = note_vague_hauteur(hauteur_m)
+    note_direction = note_vent_orientation(direction_deg, orientation_mer)
+    return _borne(0.7 * note_hauteur + 0.3 * note_direction)
 
 
 def note_type_plage(type_plage_str):
@@ -138,6 +165,8 @@ def evaluer_plage(plage, conditions, coefficient, periode):
     vitesse_vent = conditions.get("vent_vitesse_ms")
     direction_vent = conditions.get("vent_direction_deg")
     temperature_mer = conditions.get("temperature_mer_c")
+    hauteur_vagues = conditions.get("vague_hauteur_m")
+    direction_vagues = conditions.get("vague_direction_deg")
     frequentation = niveau_frequentation(plage, periode)
 
     notes = {"hauteur_eau": note_hauteur_eau(hauteur_eau)}
@@ -146,6 +175,10 @@ def evaluer_plage(plage, conditions, coefficient, periode):
     if direction_vent is not None:
         notes["vent_orientation"] = note_vent_orientation(
             direction_vent, plage["orientation_mer"]
+        )
+    if hauteur_vagues is not None and direction_vagues is not None:
+        notes["vagues"] = note_vagues(
+            hauteur_vagues, direction_vagues, plage["orientation_mer"]
         )
     notes["type_plage"] = note_type_plage(type_plage_str)
     if temperature_mer is not None:
@@ -160,6 +193,7 @@ def evaluer_plage(plage, conditions, coefficient, periode):
         "led_vent": couleur_vent(vitesse_vent) if vitesse_vent is not None else None,
         "direction_vent_deg": _arrondir(direction_vent, 1),
         "vitesse_vent_ms": _arrondir(vitesse_vent, 1),
+        "vitesse_vent_noeuds": _arrondir(noeuds_depuis_ms(vitesse_vent), 1),
         "hauteur_eau_m": round(hauteur_eau, 2),
         "type_plage": type_plage_str,
         "frequentation": frequentation,

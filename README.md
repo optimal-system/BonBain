@@ -35,12 +35,15 @@ plage où aller se baigner, grâce à une carte et des indicateurs (LEDs, aiguil
 - **Algorithme OPSYS** (`bonbain/opsys.py`) : horaire des marées, coefficient
   (20 à 120) et hauteur d'eau à partir d'un modèle harmonique simplifié calé
   sur le port de référence de Brest.
-- **Analyse** (`bonbain/analyse.py`) : hauteur d'eau (28 %), force du vent
-  (22 %), orientation du vent (17 %), type de plage (11 %), température de
-  l'eau (17 %) et fréquentation (5 %). Les poids sont recalculés si un critère
-  est absent. Les vagues et courants sont exposés sans être notés.
+- **Analyse** (`bonbain/analyse.py`) : hauteur d'eau (25 %), force du vent
+  (20 %), orientation du vent (15 %), vagues (10 %), type de plage (10 %),
+  température de l'eau (15 %) et fréquentation (5 %). Les poids sont recalculés
+  si un critère est absent. La note des vagues combine la hauteur significative
+  (70 %) et leur direction (30 %) : 100/100 jusqu'à 0,3 m, 0/100 à partir de
+  1,5 m. Les courants sont exposés sans être notés.
 - **Affichage** (`bonbain/affichage.py`) : LED score global, LED vent et
-  aiguille de direction du vent.
+  aiguille de direction. Le vent est affiché en nœuds ; les données JSON
+  conservent les m/s et ajoutent aussi la valeur convertie en nœuds.
 - **Serveur** (`bonbain/serveur.py`) : serveur HTTP à utiliser **sur le réseau
   local uniquement**, jamais exposé sur Internet.
 - **Client Pico W** (`pico_w/pico_bonbain.py`) : client MicroPython qui
@@ -61,16 +64,23 @@ ne doivent pas être écrits dans le code.
 
 ## Utilisation
 
-Analyse ponctuelle avec le dernier horodatage commun, puis génération de la carte :
+Analyse ponctuelle avec le dernier horodatage commun. Le programme affiche le
+détail des trois plages dans le terminal et génère deux fichiers :
+
+- `resultats/carte_bonbain.png` : la carte et les indicateurs ;
+- `resultats/resultats_bonbain.txt` : le rapport texte avec scores, notes des
+  vagues, vent en nœuds, température de l'eau, source et horodatage.
 
 ```bash
 python -m bonbain
 ```
 
-Pour choisir un horodatage UTC explicite :
+Pour choisir un horodatage UTC explicite ou désactiver un des deux formats :
 
 ```bash
 python -m bonbain --instant "2026-12-27T12:00:00Z" --sans-carte
+python -m bonbain --sans-rapport
+python -m bonbain --carte /tmp/bonbain.png --rapport /tmp/bonbain.txt
 ```
 
 Démarrer le serveur pour le Pico W (réseau local) :

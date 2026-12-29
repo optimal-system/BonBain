@@ -88,6 +88,8 @@ def etat_compact(classement, coefficient):
         "led_score": meilleur["couleur_led"],
         "led_vent": meilleur["led_vent"],
         "aiguille_vent_deg": meilleur["direction_vent_deg"],
+        "vitesse_vent_noeuds": meilleur.get("vitesse_vent_noeuds"),
+        "vague_hauteur_m": meilleur.get("vague_hauteur_m"),
         "coefficient_maree": coefficient,
     }
 
